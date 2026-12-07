@@ -3,10 +3,16 @@
 // - Tutup aplikasi JK di HP dulu: BMS hanya menerima satu sambungan Bluetooth.
 // - LED biru onboard (GPIO2) kedip 1 Hz saat tersambung, mati saat putus/mencari.
 // - Data tampil di Serial Monitor 115200 (atau Serial Plotter, lihat OUTPUT_FOR_SERIAL_PLOTTER).
+// - Data juga dikirim ke Node-RED lewat WiFi: lihat include/net_config.h
+//   (HTTP: Node-RED ambil dari http://IP-ESP32/api/status, atau MQTT: topik jkbms/status).
 // - Board: DOIT ESP32 DEVKIT V1, core esp32 4.x (API BLE baru <BLE.h>).
 
 #include <Arduino.h>
 #include <BLEDevice.h>
+
+#include "battery_status.h"
+#include "net_config.h"
+#include "net_link.h"
 
 // ===================== Pengaturan =====================
 static const char *BMS_BLUETOOTH_NAME = "";   // "" = BMS JK pertama dengan servis FFE0; atau isi nama, mis. "51210CN3E000917"
@@ -19,26 +25,7 @@ static const bool PRINT_RAW_FRAME = false;    // true = cetak hex frame untuk de
 static const bool OUTPUT_FOR_SERIAL_PLOTTER = false;
 
 // ===================== Data baterai =====================
-// Nilai terakhir dari BMS (global: bisa di-watch kalau pakai debugger JTAG)
-struct BatteryStatus {
-  bool online;
-  uint8_t cellCount;
-  float cellVoltage[32];      // V
-  float cellMinimumVoltage;   // V
-  float cellMaximumVoltage;   // V
-  uint16_t cellDifference;    // mV
-  float packVoltage;          // V
-  float packCurrent;          // A (+ cas, - buang)
-  float packPower;            // W
-  uint8_t stateOfCharge;      // %
-  float remainingCapacity;    // Ah
-  float mosTemperature;       // C
-  float temperature1;         // C
-  float temperature2;         // C
-  bool chargeEnabled;
-  bool dischargeEnabled;
-  uint32_t alarm;
-};
+// Struktur BatteryStatus ada di include/battery_status.h (dipakai juga oleh net.cpp).
 uint32_t successfulReadCount = 0;
 uint32_t failedReadCount = 0;
 BatteryStatus battery = {};
@@ -132,6 +119,12 @@ static void updateBatteryStatus() {
   battery.mosTemperature = readSigned16(OFFSET_MOS_TEMPERATURE) / 10.0f;
   battery.temperature1 = readSigned16(OFFSET_TEMPERATURE_1) / 10.0f;
   battery.temperature2 = readSigned16(OFFSET_TEMPERATURE_2) / 10.0f;
+  battery.fullCapacity = readUnsigned32(OFFSET_FULL_CAPACITY) / 1000.0f;
+  battery.cycleCount = readUnsigned32(OFFSET_CYCLE_COUNT);
+  battery.stateOfHealth = readUnsigned8(OFFSET_STATE_OF_HEALTH);
+  battery.runTimeSeconds = readUnsigned32(OFFSET_RUN_TIME);
+  battery.balanceCurrent = readSigned16(OFFSET_BALANCE_CURRENT);
+  battery.balanceState = readUnsigned8(OFFSET_BALANCE_STATE);
   battery.chargeEnabled = readUnsigned8(OFFSET_CHARGE_ENABLED);
   battery.dischargeEnabled = readUnsigned8(OFFSET_DISCHARGE_ENABLED);
   battery.alarm = readUnsigned32(OFFSET_ALARM);
@@ -318,6 +311,7 @@ static void handleFrame(const uint8_t *frame) {
   updateBatteryStatus();
   if (OUTPUT_FOR_SERIAL_PLOTTER) printForSerialPlotter();
   else printRealtimeData();
+  netPublish(battery);   // kirim ke Node-RED (HTTP JSON atau MQTT)
 }
 
 static void updateStatusLed(bool connected) {
@@ -341,9 +335,11 @@ void setup() {
   if (!BLEDevice::init("ESP32-JKBMS")) {
     Serial.println("Bluetooth: gagal menginisialisasi BLE");
   }
+  netBegin();
 }
 
 void loop() {
+  netLoop();
   bool connected = bluetoothClient && bluetoothClient->isConnected();
   updateStatusLed(connected);
   if (!connected) {

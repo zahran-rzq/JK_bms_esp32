@@ -1,0 +1,341 @@
+[
+  {
+    "id": "jk00000000001",
+    "type": "ui_tab",
+    "label": "JK BMS",
+    "name": "JK BMS",
+    "icon": "dashboard",
+    "order": 1,
+    "disabled": false,
+    "hidden": false
+  },
+  {
+    "id": "jk00000000002",
+    "type": "ui_group",
+    "z": "",
+    "label": "JK BMS",
+    "name": "Baterai",
+    "tab": "jk00000000001",
+    "order": 1,
+    "disp": true,
+    "width": "12",
+    "collapse": false
+  },
+  {
+    "id": "jk00000000004",
+    "type": "inject",
+    "z": "jk00000000001",
+    "name": "tiap 2 detik",
+    "props": [
+      {
+        "p": "payload"
+      },
+      {
+        "p": "topic",
+        "vt": "str"
+      }
+    ],
+    "repeat": "2",
+    "crontab": "",
+    "once": true,
+    "onceDelay": "2",
+    "topic": "",
+    "payload": "",
+    "payloadType": "date",
+    "x": 130,
+    "y": 100,
+    "wires": [
+      [
+        "jk00000000005"
+      ]
+    ]
+  },
+  {
+    "id": "jk00000000005",
+    "type": "http request",
+    "z": "jk00000000001",
+    "name": "ambil /api/status",
+    "method": "GET",
+    "ret": "obj",
+    "paytoqs": "ignore",
+    "url": "http://192.168.1.50/api/status",
+    "tls": "",
+    "persist": false,
+    "proxy": "",
+    "insecureHTTPParser": false,
+    "authType": "",
+    "senderr": false,
+    "x": 340,
+    "y": 100,
+    "wires": [
+      [
+        "jk00000000003"
+      ]
+    ]
+  },
+  {
+    "id": "jk00000000003",
+    "type": "function",
+    "z": "jk00000000001",
+    "name": "pecah data",
+    "func": "// ---- Pecah JSON dari ESP32 menjadi pesan untuk tiap widget dashboard ----\n// Input : msg.payload = objek JSON dari /api/status atau topik MQTT\nconst ALARM_NAMES = [\"resistansi kabel balance\",\"MOS over temp\",\"jumlah sel tidak cocok\",\"sensor arus error\",\"sel over voltage\",\"pack over voltage\",\"over current cas\",\"short circuit cas\",\"over temp cas\",\"under temp cas\",\"komunikasi koprosesor\",\"sel under voltage\",\"pack under voltage\",\"over current buang\",\"short circuit buang\",\"over temp buang\",\"MOS cas\",\"MOS buang\",\"GPS lepas\",\"ganti password\",\"gagal nyalakan buang\",\"baterai over temp\",\"sensor suhu anomali\",\"modul paralel anomali\"];\n\nconst d = msg.payload;\nif (!d || typeof d !== 'object') {\n  node.warn('Payload bukan objek JSON. Cek node sebelumnya (http request / mqtt in).');\n  return null;\n}\n\n// Kapan data terakhir diterima (detik)\ncontext.set('last_seen', Date.now());\n\nconst num = (v, d0 = 1) => (typeof v === 'number' && isFinite(v)) ? v.toFixed(d0) : '-';\nconst flag = (v) => v ? 'ON' : 'OFF';\nconst online = d.online === true;\n\nconst out = new Array(9).fill(null);\n\n// 0. Gauge SOC\nout[0] = { payload: Number(d.soc) || 0 };\n\n// 1. Gauge tegangan pack\nout[1] = { payload: Number(d.pack_voltage) || 0 };\n\n// 2. Gauge arus (negatif = discharging)\nout[2] = { payload: Number(d.pack_current) || 0 };\n\n// 3. Gauge daya\nout[3] = { payload: Number(d.pack_power) || 0 };\n\n// 4. Teks suhu\nout[4] = {\n  payload: 'MOS : ' + num(d.temp_mos) + ' \\u00b0C\\n' +\n           'T1  : ' + num(d.temp1) + ' \\u00b0C\\n' +\n           'T2  : ' + num(d.temp2) + ' \\u00b0C'\n};\n\n// 5. Grafik tegangan sel: satu pesan per sel (msg.topic = nama seri)\nif (Array.isArray(d.cells)) {\n  d.cells.forEach((v, i) => {\n    const cellMsg = { topic: 'Sel ' + (i + 1), payload: Number(v) };\n    node.send([null, null, null, null, null, cellMsg]);\n  });\n}\n\n// 6. Tabel sel (min / maks / selisih)\nout[6] = {\n  payload: 'Jumlah sel     : ' + (d.cell_count != null ? d.cell_count : '-') + '\\n' +\n           'Sel min        : ' + num(d.cell_min, 3) + ' V\\n' +\n           'Sel maks       : ' + num(d.cell_max, 3) + ' V\\n' +\n           'Selisih        : ' + num(d.cell_diff_mv, 0) + ' mV\\n' +\n           'Sisa / penuh   : ' + num(d.remaining_ah, 1) + ' / ' + num(d.full_ah, 1) + ' Ah\\n' +\n           'Siklus / SOH   : ' + (d.cycles != null ? d.cycles : '-') + ' / ' +\n             (d.soh != null ? d.soh : '-') + ' %\\n' +\n           'Cas / buang    : ' + flag(d.charge_enabled) + ' / ' + flag(d.discharge_enabled) + '\\n' +\n           'Balance        : ' + (d.balance_state ? 'aktif' : 'mati') +\n             ' (' + (d.balance_current_ma != null ? d.balance_current_ma : 0) + ' mA)'\n};\n\n// 7. Info perangkat\nout[7] = {\n  payload: 'Status  : ' + (online ? 'TERSAMBUNG' : 'TERPUTUS') + '\\n' +\n           'Model   : ' + (d.device || '-') + '\\n' +\n           'IP      : ' + (d.ip || '-') + '\\n' +\n           'WiFi    : ' + (d.rssi_dbm != null ? d.rssi_dbm : '-') + ' dBm\\n' +\n           'Nyala   : ' + Math.round((d.uptime_s || 0) / 60) + ' menit'\n};\n\n// 8. Alarm\nlet alarmText = 'AMAN';\nif (d.alarm_count > 0) {\n  const bits = parseInt(String(d.alarm), 16) || 0;\n  const aktif = [];\n  for (let b = 0; b < 24; b++) if ((bits >> b) & 1) aktif.push(ALARM_NAMES[b] || ('bit ' + b));\n  alarmText = 'ALARM!\\n' + aktif.join('\\n');\n}\nout[8] = { payload: alarmText };\n\nreturn out;",
+    "outputs": 9,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 560,
+    "y": 100,
+    "wires": [
+      [
+        "jk00000000006"
+      ],
+      [
+        "jk00000000007"
+      ],
+      [
+        "jk00000000008"
+      ],
+      [
+        "jk00000000009"
+      ],
+      [
+        "jk0000000000a"
+      ],
+      [
+        "jk0000000000b"
+      ],
+      [
+        "jk0000000000c"
+      ],
+      [
+        "jk0000000000d"
+      ],
+      [
+        "jk0000000000e"
+      ]
+    ]
+  },
+  {
+    "id": "jk00000000006",
+    "type": "ui_gauge",
+    "z": "jk00000000001",
+    "name": "SOC",
+    "group": "jk00000000002",
+    "order": 1,
+    "width": 3,
+    "height": 3,
+    "className": "",
+    "title": "SOC",
+    "label": "%",
+    "min": 0,
+    "max": 100,
+    "gtype": "gage",
+    "seg1": 20,
+    "seg2": 50,
+    "colors": [
+      "#CA3838",
+      "#E6E600",
+      "#00B500"
+    ],
+    "format": "{{value}}",
+    "x": 840,
+    "y": 80,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "jk00000000007",
+    "type": "ui_gauge",
+    "z": "jk00000000001",
+    "name": "Tegangan pack",
+    "group": "jk00000000002",
+    "order": 2,
+    "width": 3,
+    "height": 3,
+    "className": "",
+    "title": "Pack",
+    "label": "V",
+    "min": 0,
+    "max": 60,
+    "gtype": "gage",
+    "seg1": 0,
+    "seg2": 0,
+    "colors": [
+      "#00B500",
+      "#E6E600",
+      "#CA3838"
+    ],
+    "format": "{{value | number:1}}",
+    "x": 840,
+    "y": 140,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "jk00000000008",
+    "type": "ui_gauge",
+    "z": "jk00000000001",
+    "name": "Arus pack",
+    "group": "jk00000000002",
+    "order": 3,
+    "width": 3,
+    "height": 3,
+    "className": "",
+    "title": "Arus",
+    "label": "A",
+    "min": -100,
+    "max": 100,
+    "gtype": "gage",
+    "seg1": 0,
+    "seg2": 0,
+    "colors": [
+      "#3F8FD8",
+      "#00B500",
+      "#CA3838"
+    ],
+    "format": "{{value | number:1}}",
+    "x": 840,
+    "y": 200,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "jk00000000009",
+    "type": "ui_gauge",
+    "z": "jk00000000001",
+    "name": "Daya pack",
+    "group": "jk00000000002",
+    "order": 4,
+    "width": 3,
+    "height": 3,
+    "className": "",
+    "title": "Daya",
+    "label": "W",
+    "min": -3000,
+    "max": 3000,
+    "gtype": "gage",
+    "seg1": 0,
+    "seg2": 0,
+    "colors": [
+      "#3F8FD8",
+      "#00B500",
+      "#CA3838"
+    ],
+    "format": "{{value | number:0}}",
+    "x": 840,
+    "y": 260,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "jk0000000000a",
+    "type": "ui_text",
+    "z": "jk00000000001",
+    "name": "Suhu",
+    "group": "jk00000000002",
+    "order": 5,
+    "width": 6,
+    "height": 4,
+    "className": "",
+    "label": "Suhu",
+    "format": "{{msg.payload}}",
+    "layout": "row-left",
+    "x": 840,
+    "y": 320,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "jk0000000000b",
+    "type": "ui_chart",
+    "z": "jk00000000001",
+    "name": "Tegangan sel",
+    "group": "jk00000000002",
+    "order": 6,
+    "width": 12,
+    "height": 8,
+    "className": "",
+    "label": "Tegangan tiap sel (V)",
+    "chartType": "line",
+    "legend": "true",
+    "xformat": "HH:mm:ss",
+    "ymin": "2.5",
+    "ymax": "3.65",
+    "interpolate": "linear",
+    "dot": "false",
+    "removeOlder": 10,
+    "removeOlderPoints": "",
+    "removeOlderUnit": "60",
+    "xAxisLabel": "",
+    "yAxisLabel": "",
+    "x": 840,
+    "y": 380,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "jk0000000000c",
+    "type": "ui_text",
+    "z": "jk00000000001",
+    "name": "Baterai",
+    "group": "jk00000000002",
+    "order": 7,
+    "width": 6,
+    "height": 7,
+    "className": "",
+    "label": "Baterai",
+    "format": "{{msg.payload}}",
+    "layout": "row-left",
+    "x": 840,
+    "y": 440,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "jk0000000000d",
+    "type": "ui_text",
+    "z": "jk00000000001",
+    "name": "Perangkat",
+    "group": "jk00000000002",
+    "order": 8,
+    "width": 6,
+    "height": 7,
+    "className": "",
+    "label": "Perangkat",
+    "format": "{{msg.payload}}",
+    "layout": "row-left",
+    "x": 840,
+    "y": 500,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "jk0000000000e",
+    "type": "ui_text",
+    "z": "jk00000000001",
+    "name": "Alarm",
+    "group": "jk00000000002",
+    "order": 9,
+    "width": 12,
+    "height": 4,
+    "className": "",
+    "label": "Alarm",
+    "format": "{{msg.payload}}",
+    "layout": "row-left",
+    "x": 840,
+    "y": 560,
+    "wires": [
+      []
+    ]
+  }
+]
